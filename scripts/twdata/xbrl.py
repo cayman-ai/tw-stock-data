@@ -125,6 +125,12 @@ def parse_quarter_eps(html: str, year: int, quarter: int) -> dict[tuple[int, int
         m = re.fullmatch(r"(\d{2,3})年第(\d)季", label)
         if m:
             cols[(int(m[1]) + 1911, int(m[2]))] = 1 + 2 * i
+    if quarter == 1 and not cols:
+        # 部分公司第 1 季只列「年初至 3/31」累計欄；第 1 季的累計就是單季
+        for i, label in enumerate(head[1:]):
+            m = re.fullmatch(r"(\d{2,3})年01月01日至(\d{2,3})年03月31日", label)
+            if m and m[1] == m[2]:
+                cols[(int(m[1]) + 1911, 1)] = 1 + 2 * i
     if (year, quarter) not in cols:
         return "頁面格式不符"      # 期別對不上（例如非曆年制）就不硬套
     n = len(head) - 1
