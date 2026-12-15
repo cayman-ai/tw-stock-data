@@ -152,6 +152,62 @@ def forecast_eps(qd: dict, m: dict, Y: int, shares: float, latest_q: tuple):
                            "seasonal_years": nf, "revenue_basis_ratio": r(ratio), "months_published": nm}
 
 
+def quarter_estimate(qd: dict, monthly: dict, eps: dict):
+    """回傳單季預估物件與無法預估時的原因。"""
+    # 歷史檔含只合併到資產負債表或現金流的列，以損益表欄位判斷財報是否已公布。
+    filed = [key for key, row in qd.items()
+             if any(ok(row.get(field)) for field in ("eps", "revenue", "parent_net_income", "net_income"))]
+    if not filed:
+        return None, "無已公布的季報"
+    latest = max(filed)
+    year, quarter = (latest[0] + 1, 1) if latest[1] == 4 else (latest[0], latest[1] + 1)
+    last_month = 3 * quarter
+    months = {month: monthly.get((year, month)) for month in range(last_month - 2, last_month + 1)}
+    missing = [f"{month} 月" for month, value in months.items() if not ok(value)]
+    if missing:
+        return None, "缺 " + "、".join(missing) + "營收"
+    invalid = [f"{month} 月" for month, value in months.items() if value < 0]
+    if invalid:
+        return None, "、".join(invalid) + "營收為負值"
+
+    period = f"{year}Q{quarter}"
+    latest_row = qd[latest]
+    ratio, shares = eps.get("revenue_basis_ratio"), eps.get("shares_thousand")
+    prior_revenue, prior_income = latest_row.get("revenue"), latest_row.get("parent_net_income")
+    equity = latest_row.get("parent_equity")
+    reasons = []
+    if not ok(ratio) or ratio <= 0:
+        reasons.append("缺有效月營收與財報口徑換算比例")
+    if not ok(prior_revenue) or prior_revenue <= 0:
+        reasons.append("前季財報營收缺值或不大於 0")
+    if not ok(prior_income):
+        reasons.append("缺前季母公司淨利")
+    if not ok(shares) or shares <= 0:
+        reasons.append("缺有效股數")
+    if reasons:
+        return None, "、".join(reasons)
+
+    margin = prior_income / prior_revenue
+    revenue = sum(months.values()) * ratio
+    income = revenue * margin
+    estimate_eps = income / shares
+    if not all(ok(value) for value in (margin, revenue, income, estimate_eps)):
+        return None, "換算後營收、淨利率、淨利或 EPS 超出有效數值範圍"
+    roe = div(income, equity) if ok(equity) and equity > 0 else None
+    return {
+        "period": period, "revenue": r(revenue, 3), "months": 3, "margin": r(margin, 6),
+        "margin_quarter": f"{latest[0]}Q{latest[1]}", "parent_net_income": r(income, 3),
+        "eps": r(estimate_eps, 6), "prior_equity": r(equity, 3), "roe": r(roe, 6),
+        "note": None if ok(roe) else "缺有效前季母公司權益或 ROE 超出有效數值範圍",
+    }, None
+
+
+def add_quarter_estimate(rec, qd, monthly):
+    rec["eps_q"], note = quarter_estimate(qd, monthly, rec.get("eps", {}))
+    if note:
+        rec["eps_q_note"] = note
+
+
 BAL_FIELDS = ["cl_current", "cl_noncurrent", "inventory", "receivables", "total_liabilities", "total_assets"]
 FLAT = 0.10   # 年增率在 ±10% 以內算持平
 
@@ -262,6 +318,7 @@ def main():
         withq = [k for k, v in qd.items() if v.get("eps") is not None]
         if not withq:
             rec["error"] = "無財報資料"
+            add_quarter_estimate(rec, qd, m)
             out.append(rec)
             continue
         lq = max(withq)
@@ -285,6 +342,7 @@ def main():
             rec["eps"].update(detail)
         else:
             rec["eps"]["note"] = detail
+        add_quarter_estimate(rec, qd, m)
         # ROE（近四季）
         eq_now, eq_ago = lv.get("parent_equity"), qd.get(q_back(*lq, 5)[-1], {}).get("parent_equity")
         rec["roe_ttm"] = r(div(ni4, (eq_now + eq_ago) / 2)) if ok(eq_now) and ok(eq_ago) and eq_now + eq_ago > 0 else None
@@ -423,8 +481,11 @@ def main():
            "method": "今年預估 EPS＝已公布季 EPS＋剩餘營收×近四季淨利率（業外以近八季中位數調整）÷股數；全年營收用旺淡季係數推估並換算到財報口徑；"
                      "自由現金流＝營業現金流−資本支出（fcf_approx 為營業＋投資現金流近似值）；缺資料為 null",
            "stocks": out}
-    (SITE / "stocks.json").write_text(json.dumps(doc, ensure_ascii=False, separators=(",", ":"),
-                                                 default=lambda o: o.item() if hasattr(o, "item") else str(o)), encoding="utf-8")
+    payload = json.dumps(doc, ensure_ascii=False, separators=(",", ":"),
+                         default=lambda o: o.item() if hasattr(o, "item") else str(o)).encode("utf-8")
+    if len(payload) >= 5_000_000:
+        raise SystemExit(f"::error::stocks.json 為 {len(payload):,} bytes，必須小於 5 MB")
+    (SITE / "stocks.json").write_bytes(payload)
     okn = sum(1 for s in out if s.get("eps", {}).get("forecast") is not None)
     print(f"stocks.json：{len(out)} 家，有預估 EPS {okn} 家，{(SITE / 'stocks.json').stat().st_size / 1e6:.1f} MB")
 

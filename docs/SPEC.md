@@ -124,3 +124,42 @@ reports/backtest.md               全市場回測結果
   - `data/snapshots/estimates/YYYY-MM-DD.csv`：節點日的定格檔。節點＝12/31，以及 1、4、7、10 月「10 日起第一個上班日」（月營收申報期限遇假日順延，2026-12-15 使用者決定）；上班日依證交所休市日期表（`data/snapshots/calendar/`，每年自動抓一次）。節點日隔天由當天備份定格，之後永不覆蓋；`index.csv` 記錄每份的來源日與資料日。節點日當天沒有備份時改用前 3 天內最近一份並出警告。
   - 欄位含預估 EPS 與區間、已公布季 EPS、預估股利、股數、預估母公司淨利（預估 EPS × 股數）、期初權益（前一年第 4 季母公司權益）與預估全年 ROE。
   - 失敗時開 GitHub issue 通知；手動補救用 workflow_dispatch 的 promote／as_node。
+
+## 10. 單季預估與預估誤差統計
+
+### 10.1 單季預估
+
+`stocks.json` 每檔新增 `eps_q`。目標是最近已有損益表資料的財報季之後一季。目標季財報尚未公布、該季三個月的月營收都有數值，且能算出單季 EPS 時才產生物件。不符合時 `eps_q: null`，同層 `eps_q_note` 說明具體原因，缺月營收時列出實際缺少的月份。若 EPS 可算但前季權益缺值或不大於 0，保留物件並將 `roe` 設為 `null`。所有比率以小數存放。
+
+| 欄位 | 意義與算法 |
+| --- | --- |
+| `period` | 預估季，如 `2026Q3` |
+| `months` | 3 |
+| `revenue` | 該季三個月月營收合計 × 現有 `eps.revenue_basis_ratio`，千元 |
+| `margin` | 最新已公布季母公司淨利 ÷ 當季營收，不調整業外，營收須大於 0 |
+| `margin_quarter` | 淨利率所用財報季 |
+| `parent_net_income` | 預估單季營收 × 淨利率，千元 |
+| `eps` | 預估單季母公司淨利 ÷ 現有 `eps.shares_thousand`，元，股數須大於 0 |
+| `prior_equity` | 最新已公布季之季末歸屬母公司權益，千元 |
+| `roe` | 預估單季母公司淨利 ÷ 前季末母公司權益，權益須大於 0。個股頁同時顯示單季與年化（× 4） |
+| `note` | 個別欄位無法計算的原因，資料齊全則為 `null` |
+
+`stocks.json` 必須小於 5,000,000 bytes。每日備份只在既有欄位之後追加 `q_period, q_revenue, q_margin, q_margin_quarter, q_eps, q_parent_net_income, q_prior_equity, q_roe`，直接取 `eps_q` 的對應值。`eps_q` 為 `null` 時，這八欄留空。既有定格規則、索引欄位及定格檔維持原樣。
+
+### 10.2 統計資料結構
+
+`scripts/build_accuracy.py` 在每日排程重算 `stocks.json` 後輸出 `data/site/accuracy.json`。
+
+- 根層包含 `as_of`（統計產生日期）、`periods`（已有財報實際值）及 `pending`（有節點預估、對應股票尚無實際 EPS 或淨利資料）。無節點檔時，兩個陣列皆為空。
+- 以期別及節點日分組，`id` 為 `YYYYQn` 或 `YYYY`，`kind` 為 `quarter` 或 `annual`。`node_date` 為定格節點日，`source_date` 優先取 `index.csv` 的來源日，舊檔可用備份列的 `snapshot_date`。同一期若出現在不同節點，各自保留供比較。
+- `pending` 另含 `expected_actual_date`。第一至第三季分別用 5/15、8/14、11/14，第四季與全年用次年 3/31。
+- `periods` 每組含 `eps`、`roe`，各有 `n`（相對誤差樣本數）、`excluded`（排除原因和檔數）、`mean_abs_err`、`within_10`、`bias`、`extreme` 及 `top10`。前十名每筆提供 `code, name, estimate, actual, relative_error`。空樣本的比率或平均值為 `null`。ROE 額外提供 `mean_abs_pp`（百分點）及 `pp_n`（百分點樣本數）。
+
+### 10.3 統計來源與規則
+
+- 單季僅比較節點檔中 `q_period` 和 `q_eps` 均有值的列。空白 `q_eps` 不列入期別或 `pending`。實際 EPS 採公開資訊觀測站財報 `data/parts/is/{sii,otc}_YYYYQn.csv` 原始累計數。Q1 直接取累計，Q2～Q4 用本季累計減上一季累計，Q4 為全年年報減 Q3 累計。所需累計值任一缺漏則為 `null`。同公司同季跨市場時重用 `build_history.py` 的去重規則。股本大幅變動時，預估採最新股數，財報採當期加權股數，誤差可能偏大。實際 ROE＝`data/history/quarterly.csv` 的單季實際母公司淨利 ÷ 節點 `q_prior_equity`。舊節點檔沒有 `q_` 欄位時，只讀其適用的全年資料。
+- 全年只取 12/31 節點，預估用 `eps_forecast`、`est_roe_full_year`。實際 EPS 與母公司淨利用公開資訊觀測站 `data/parts/is/{sii,otc}_YYYYQ4.csv` 的全年累計數。同一公司兩市場均有紀錄時，以節點記錄的市場為準。實際 ROE＝全年實際母公司淨利 ÷ 節點 `begin_equity`。公開資訊觀測站採平均權益，所以 ROE 數字會不同。
+- EPS 依序排除營建、金融（`industry`）、預估或實際缺值（`missing`）、實際 EPS 絕對值低於全年 0.5 元或單季 0.2 元（`low_actual_eps`）。ROE 從 EPS 合格樣本中取預估與實際資料齊全、分母大於 0 者；排除項為 `outside_eps_sample`、`invalid_equity`、`missing`。實際 ROE 為 0 只納入平均差百分點，並另列相對誤差排除件數 `excluded.actual_zero`。
+- 相對誤差＝（預估 − 實際）÷ |實際|。平均誤差取相對誤差的絕對值平均。整體偏差取相對誤差的正負平均，正值表示高估。兩者都排除絕對相對誤差大於 300% 的極端值，另列極端值檔數。
+- ±10% 以內比例＝絕對相對誤差 ≤ 10% 的檔數 ÷ 相對誤差樣本數，分母包含極端值。誤差前十名依絕對相對誤差遞減，並列依代碼排列，包含極端值。
+- ROE 平均差百分點為兩值絕對差的平均 × 100，單季的兩值先各乘 4 年化。百分點樣本保留實際值為 0 與極端值。

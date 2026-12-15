@@ -33,6 +33,9 @@ MIN_STOCKS = 1500
 MIN_FORECAST_SHARE = 0.85
 STALE_DAYS = 7
 
+QUARTER_FIELDS = ("period", "revenue", "margin", "margin_quarter", "eps",
+                  "parent_net_income", "prior_equity", "roe")
+
 COLS = ["snapshot_date", "as_of", "src_revenue", "src_quarterly", "src_price", "target_year",
         "code", "name", "market", "industry", "price",
         "eps_forecast", "eps_low", "eps_high", "range_pct", "eps_last_year", "eps_ttm",
@@ -40,7 +43,7 @@ COLS = ["snapshot_date", "as_of", "src_revenue", "src_quarterly", "src_price", "
         "margin_ttm", "seasonal_factor", "revenue_basis_ratio", "shares_thousand",
         "est_parent_net_income", "begin_equity", "est_roe_full_year",
         "roe_ttm", "external_roe", "div_cash", "div_stock", "cash_ratio", "stock_ratio",
-        "low_confidence", "excluded_industry", "note"]
+        "low_confidence", "excluded_industry", "note"] + ["q_" + field for field in QUARTER_FIELDS]
 INDEX_COLS = ["node_date", "source_date", "as_of", "src_revenue", "src_quarterly", "src_price",
               "target_year", "stocks", "with_forecast", "created_at"]
 
@@ -143,6 +146,7 @@ def build_rows(doc: dict, snap: date, eq0: dict) -> list:
         f, sh = e.get("forecast"), e.get("shares_thousand")
         ni = round(f * sh) if f is not None and sh else None
         b = eq0.get(s["code"])
+        quarter = s.get("eps_q") or {}
         rows.append({
             "snapshot_date": snap.isoformat(), "as_of": doc.get("as_of"),
             "src_revenue": src.get("monthly_revenue"), "src_quarterly": src.get("quarterly"), "src_price": src.get("price"),
@@ -165,6 +169,7 @@ def build_rows(doc: dict, snap: date, eq0: dict) -> list:
             "cash_ratio": dv.get("cash_ratio"), "stock_ratio": dv.get("stock_ratio"),
             "low_confidence": fl.get("low_confidence"), "excluded_industry": fl.get("excluded_industry"),
             "note": e.get("note"),
+            **{"q_" + field: quarter.get(field) for field in QUARTER_FIELDS},
         })
     return rows
 

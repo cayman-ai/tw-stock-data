@@ -30,6 +30,7 @@ jobs:
           python scripts/fetch.py dividends --years 7 --refresh 1
           python scripts/build_history.py
           python scripts/build_site.py
+          python scripts/build_accuracy.py
       - name: 資料存回 main
         if: success()
         shell: bash
