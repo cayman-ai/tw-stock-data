@@ -45,13 +45,25 @@ INDEX_COLS = ["node_date", "source_date", "as_of", "src_revenue", "src_quarterly
               "target_year", "stocks", "with_forecast", "created_at"]
 
 
+def to_date(v) -> date:
+    """支援 2027-01-01、20270101、116/01/01（民國）。"""
+    t = str(v).strip().replace("/", "-")
+    if t.isdigit() and len(t) == 8:
+        t = f"{t[:4]}-{t[4:6]}-{t[6:]}"
+    y, m, d = (int(x) for x in t.split("-"))
+    return date(y + 1911 if y < 1911 else y, m, d)
+
+
 def parse_holidays(doc: dict, year: int) -> list:
     """證交所休市日期表 → 該年休市日（不含「開始／最後交易日」「僅辦理結算交割」這類照常上班的日子）。"""
     if doc.get("stat") != "ok" or not doc.get("data"):
         raise ValueError(f"證交所 {year} 年休市日期表沒有資料（stat={doc.get('stat')}）")
+    fields = [str(x) for x in doc.get("fields") or []]
+    di = next((i for i, f in enumerate(fields) if "日期" in f), 0)
+    ni = next((i for i, f in enumerate(fields) if "名稱" in f), 1 if di == 0 else 0)
     out = []
     for row in doc["data"]:
-        name, d = str(row[0]), date.fromisoformat(str(row[1]).strip())
+        name, d = str(row[ni]), to_date(row[di])
         if d.year != year:
             raise ValueError(f"日期 {d} 不在 {year} 年，表格格式可能改了")
         if "交易日" in name or "結算交割" in name:
