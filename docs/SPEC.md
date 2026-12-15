@@ -119,3 +119,8 @@ reports/backtest.md               全市場回測結果
 - `.github/workflows/daily.yml`：週一～五台北 18:31，抓公司、股價、月營收（最新 2 個月重抓）、季報（最新一季重抓）、股利，重算 history 與 stocks.json；任一步失敗不提交。
 - `.github/workflows/capex.yml`：每 6 小時續抓資本支出，每次最多 290 分鐘；新一季財報出來後自動補抓。
 - 所有寫入工作共用 concurrency 群組，同時只會有一個在跑。
+- `.github/workflows/snapshot.yml`（2026-12-15 加）：料敵機先預估值存檔，供日後「預估 vs 財報實際」統計。只讀 stocks.json，不重算。
+  - `data/snapshots/daily/YYYY-MM-DD.csv`：每天最後一份預估值，保留 7 天。
+  - `data/snapshots/estimates/YYYY-MM-DD.csv`：節點日 1/10、4/10、7/10、10/10、12/31 的定格檔，節點日隔天由當天備份定格，之後永不覆蓋；`index.csv` 記錄每份的來源日與資料日。節點日當天沒有備份時改用前 3 天內最近一份並出警告。
+  - 欄位含預估 EPS 與區間、已公布季 EPS、預估股利、股數、預估母公司淨利（預估 EPS × 股數）、期初權益（前一年第 4 季母公司權益）與預估全年 ROE。
+  - 失敗時開 GitHub issue 通知；手動補救用 workflow_dispatch 的 promote／as_node。

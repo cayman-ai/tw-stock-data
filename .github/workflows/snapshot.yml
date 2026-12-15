@@ -1,0 +1,80 @@
+name: 料敵機先預估值存檔
+# 每日備份 data/snapshots/daily/（保留 7 天）；節點日 1/10、4/10、7/10、10/10、12/31 隔天定格到 data/snapshots/estimates/（永不覆蓋）。
+# 排程常被 GitHub 延後或略過，所以每 3 小時跑一次，並在每日更新成功後再跑一次；重跑不會改動已定格的檔。
+on:
+  schedule:
+    - cron: "13 */3 * * *"
+  workflow_run:
+    workflows: ["每日更新"]
+    types: [completed]
+  push:                        # 測試用，合併前移除
+    branches: [claude/estimate-snapshot]
+  workflow_dispatch:
+    inputs:
+      promote:
+        description: 手動補救：要定格的每日備份日期（YYYY-MM-DD），留空＝一般存檔
+        required: false
+      as_node:
+        description: 搭配上一欄：節點日期（YYYY-MM-DD）
+        required: false
+permissions:
+  contents: write
+  issues: write
+concurrency:
+  group: estimate-snapshot     # 只寫 data/snapshots，和其他排程分開排隊，推送時會 rebase
+  cancel-in-progress: false
+jobs:
+  snapshot:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.11' }
+      - name: 存檔
+        id: snap
+        shell: bash
+        env:
+          PROMOTE: ${{ inputs.promote }}
+          AS_NODE: ${{ inputs.as_node }}
+        run: |
+          set +e -o pipefail
+          if [ -n "$PROMOTE" ]; then
+            python scripts/snapshot_estimates.py --promote "$PROMOTE" --as-node "$AS_NODE" 2>&1 | tee snap-log.txt
+          else
+            python scripts/snapshot_estimates.py 2>&1 | tee snap-log.txt
+          fi
+          echo "rc=$?" >> "$GITHUB_OUTPUT"
+      - name: 存回 main（資料太舊時也先存，再報錯）
+        if: always() && steps.snap.outputs.rc != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          git add data/snapshots/
+          if ! git diff --cached --quiet; then
+            git -c user.name=tw-stock-data-bot -c user.email=bot@users.noreply.github.com commit -qm "預估值存檔 $(TZ=Asia/Taipei date +%F)"
+            pushed=0
+            for i in 1 2 3 4 5; do
+              if git pull -q --rebase --autostash origin "$GITHUB_REF_NAME" && git push -q origin "HEAD:$GITHUB_REF_NAME"; then pushed=1; break; fi
+              git rebase --abort 2>/dev/null || true
+              sleep $((i*7))
+            done
+            if [ "$pushed" != 1 ]; then echo "::error::推送失敗"; exit 1; fi
+          fi
+      - name: 結果
+        if: always()
+        shell: bash
+        run: test "${{ steps.snap.outputs.rc }}" = "0"
+      - name: 失敗就開 issue 通知（同一天只開一則）
+        if: failure()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          d=$(TZ=Asia/Taipei date +%F)
+          title="料敵機先預估值存檔失敗 $d"
+          if ! gh issue list --state open --search "$title in:title" --json title --jq '.[].title' | grep -qx "$title"; then
+            { echo "執行紀錄：${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"; echo; echo '```'; tail -n 30 snap-log.txt 2>/dev/null; echo '```'; } > body.md
+            gh issue create --title "$title" --body-file body.md --assignee "${{ github.repository_owner }}" || gh issue create --title "$title" --body-file body.md
+          fi
