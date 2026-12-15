@@ -7,8 +7,6 @@ on:
   workflow_run:
     workflows: ["每日更新"]
     types: [completed]
-  push:                        # 測試用，合併前移除
-    branches: [claude/estimate-snapshot]
   workflow_dispatch:
     inputs:
       promote:
