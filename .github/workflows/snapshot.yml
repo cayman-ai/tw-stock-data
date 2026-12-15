@@ -1,5 +1,5 @@
 name: 料敵機先預估值存檔
-# 每日備份 data/snapshots/daily/（保留 7 天）；節點日 1/10、4/10、7/10、10/10、12/31 隔天定格到 data/snapshots/estimates/（永不覆蓋）。
+# 每日備份 data/snapshots/daily/（保留 7 天）；節點日（12/31，及 1、4、7、10 月 10 日起第一個上班日）隔天定格到 data/snapshots/estimates/（永不覆蓋）。
 # 排程常被 GitHub 延後或略過，所以每 3 小時跑一次，並在每日更新成功後再跑一次；重跑不會改動已定格的檔。
 on:
   schedule:
@@ -7,6 +7,8 @@ on:
   workflow_run:
     workflows: ["每日更新"]
     types: [completed]
+  push:                        # 測試用，合併前移除
+    branches: [claude/estimate-snapshot]
   workflow_dispatch:
     inputs:
       promote:

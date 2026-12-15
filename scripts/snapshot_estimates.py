@@ -3,12 +3,14 @@
 每次執行（依台北日期 T）：
 1. 把當下 data/site/stocks.json 的預估值存成 data/snapshots/daily/T.csv（同一天重跑會覆蓋成當天最後狀態）。
 2. 刪掉 7 天前的每日備份（保留 T 與前 6 天）。
-3. 節點日（1/10、4/10、7/10、10/10、12/31）：節點日 D 過了之後，第一次執行就把
+3. 節點日：12/31，以及 1、4、7、10 月「10 日起第一個上班日」（月營收申報期限，10 日遇假日順延；
+   上班日依證交所公布的休市日期，存在 data/snapshots/calendar/，週末與休市日不算上班日）。
+   節點日 D 過了之後，第一次執行就把
    「D 當天最後一份每日備份」定格成 data/snapshots/estimates/D.csv，寫入後永不覆蓋。
    D 當天沒有任何備份（排程沒跑到）時，改用 D 之前最近一份（只要不早於 D−3）；仍沒有就報錯。
    節點日當天只寫每日備份，隔天才定格，確保用到 D 當天最後的資料。
 
-手動補救：python scripts/snapshot_estimates.py --promote 2027-01-09 --as-node 2027-01-10
+手動補救：python scripts/snapshot_estimates.py --promote 2027-01-08 --as-node 2027-01-11
 """
 import argparse
 import csv
@@ -16,12 +18,15 @@ import io
 import json
 import shutil
 import sys
+import urllib.request
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TPE = timezone(timedelta(hours=8))
-NODE_MD = {(1, 10), (4, 10), (7, 10), (10, 10), (12, 31)}
+REVENUE_MONTHS = {1, 4, 7, 10}
+HOLIDAY_URL = "https://www.twse.com.tw/rwd/zh/holidaySchedule/holidaySchedule?date={y}0101&response=json"
+UA = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X) tw-stock-data/1.0 (+https://github.com/cayman-ai/tw-stock-data)"}
 KEEP_DAYS = 7
 MAX_FALLBACK_DAYS = 3
 MIN_STOCKS = 1500
@@ -40,8 +45,58 @@ INDEX_COLS = ["node_date", "source_date", "as_of", "src_revenue", "src_quarterly
               "target_year", "stocks", "with_forecast", "created_at"]
 
 
-def is_node(d: date) -> bool:
-    return (d.month, d.day) in NODE_MD
+def parse_holidays(doc: dict, year: int) -> list:
+    """證交所休市日期表 → 該年休市日（不含「開始／最後交易日」「僅辦理結算交割」這類照常上班的日子）。"""
+    if doc.get("stat") != "ok" or not doc.get("data"):
+        raise ValueError(f"證交所 {year} 年休市日期表沒有資料（stat={doc.get('stat')}）")
+    out = []
+    for row in doc["data"]:
+        name, d = str(row[0]), date.fromisoformat(str(row[1]).strip())
+        if d.year != year:
+            raise ValueError(f"日期 {d} 不在 {year} 年，表格格式可能改了")
+        if "交易日" in name or "結算交割" in name:
+            continue
+        out.append(d.isoformat())
+    if len(out) < 5:
+        raise ValueError(f"{year} 年休市日只有 {len(out)} 天，不合理")
+    return sorted(set(out))
+
+
+def load_calendar(cal_dir: Path, year: int, fetch=True):
+    """回傳該年休市日集合；本機沒有就向證交所抓一次並存檔。抓不到回傳 None。"""
+    p = cal_dir / f"twse-holidays-{year}.json"
+    if p.exists():
+        return {date.fromisoformat(x) for x in json.loads(p.read_text(encoding="utf-8"))["holidays"]}
+    if not fetch:
+        return None
+    url = HOLIDAY_URL.format(y=year)
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=30) as r:
+            hol = parse_holidays(json.loads(r.read().decode("utf-8")), year)
+    except Exception as e:  # noqa: BLE001
+        print(f"::warning::抓不到證交所 {year} 年休市日期：{e}")
+        return None
+    cal_dir.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"year": year, "source": url, "fetched_at": datetime.now(TPE).isoformat(timespec="seconds"),
+                             "holidays": hol}, ensure_ascii=False, indent=0), encoding="utf-8")
+    return set(map(date.fromisoformat, hol))
+
+
+def is_workday(d: date, hol: set) -> bool:
+    return d.weekday() < 5 and d not in hol
+
+
+def is_node(d: date, hol=None) -> bool:
+    """hol＝該年休市日集合；None 表示行事曆不明，只用週末判斷。"""
+    if (d.month, d.day) == (12, 31):
+        return True
+    if d.month not in REVENUE_MONTHS or d.day < 10:
+        return False
+    h = hol or set()
+    first = date(d.year, d.month, 10)
+    while not is_workday(first, h):
+        first += timedelta(days=1)
+    return d == first
 
 
 def fmt(v):
@@ -151,8 +206,14 @@ def promote(out: Path, src_day: date, node: date, now: datetime) -> str:
     return f"節點 {node} 定格完成（來源：{src_day} 每日備份）"
 
 
-def run(today: date, out: Path, site: Path, quarterly: Path, now: datetime):
+def run(today: date, out: Path, site: Path, quarterly: Path, now: datetime, fetch_calendar=True):
     msgs, errors = [], []
+    cal_dir = out / "calendar"
+    cal = load_calendar(cal_dir, today.year, fetch_calendar)
+    if cal is None:
+        errors.append(f"沒有證交所 {today.year} 年休市日期，節點日暫時只用週末判斷")
+    if today.month == 12 and load_calendar(cal_dir, today.year + 1, fetch_calendar) is None:
+        msgs.append(f"::warning::證交所 {today.year + 1} 年休市日期還抓不到，1 月會再試")
     doc = json.loads(site.read_text(encoding="utf-8"))
     rows = build_rows(doc, today, begin_equity(quarterly, int(doc["target_year"])))
     n, nf = check(doc, rows)
@@ -171,7 +232,9 @@ def run(today: date, out: Path, site: Path, quarterly: Path, now: datetime):
     # 已過去（不含今天）且在備份保留期內的節點日，補定格
     for back in range(1, KEEP_DAYS):
         node = today - timedelta(days=back)
-        if not is_node(node) or (out / "estimates" / f"{node.isoformat()}.csv").exists():
+        if node.year != today.year and (node.month, node.day) != (12, 31):
+            continue
+        if not is_node(node, cal) or (out / "estimates" / f"{node.isoformat()}.csv").exists():
             continue
         src = next((node - timedelta(days=k) for k in range(MAX_FALLBACK_DAYS + 1)
                     if (daily / f"{(node - timedelta(days=k)).isoformat()}.csv").exists()), None)
@@ -198,7 +261,7 @@ def main():
     out = Path(a.out)
     if a.promote:
         node = date.fromisoformat(a.as_node)
-        if not is_node(node):
+        if not is_node(node, load_calendar(out / "calendar", node.year)):
             raise SystemExit(f"::error::{node} 不是節點日")
         print(promote(out, date.fromisoformat(a.promote), node, now))
         return

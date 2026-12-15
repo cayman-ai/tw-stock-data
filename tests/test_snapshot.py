@@ -30,9 +30,43 @@ def fake(tmp: Path, as_of="2027-01-08", n=1600, forecast=True):
     return site, q
 
 
+HOL = {2026: ["2026-01-01", "2026-02-16", "2026-04-03", "2026-10-09", "2026-10-26"],
+       2027: ["2027-01-01", "2027-02-05", "2027-02-08", "2027-04-05", "2027-10-11"]}
+
+
+def calendar(out):
+    (out / "calendar").mkdir(parents=True, exist_ok=True)
+    for y, h in HOL.items():
+        (out / "calendar" / f"twse-holidays-{y}.json").write_text(json.dumps({"year": y, "holidays": h}), encoding="utf-8")
+
+
 def run(tmp, out, d, **kw):
     site, q = fake(tmp, **kw)
-    return se.run(date.fromisoformat(d), out, site, q, NOW)
+    calendar(out)
+    return se.run(date.fromisoformat(d), out, site, q, NOW, fetch_calendar=False)
+
+
+def test_nodes():
+    h27 = set(map(date.fromisoformat, HOL[2027]))
+    D = date.fromisoformat
+    assert se.is_node(D("2026-12-31"), set())
+    assert not se.is_node(D("2027-01-10"), h27) and se.is_node(D("2027-01-11"), h27)          # 週六 → 週一
+    assert se.is_node(D("2027-04-12"), h27) and se.is_node(D("2027-07-12"), h27)
+    assert not se.is_node(D("2027-10-11"), h27) and se.is_node(D("2027-10-12"), h27)          # 國慶週日 → 週一補假 → 週二
+    assert se.is_node(D("2027-10-11"), None)                                                  # 沒有行事曆時只看週末
+    assert se.is_node(D("2026-04-10"), set()) and not se.is_node(D("2026-04-13"), set())
+    assert not se.is_node(D("2027-02-10"), h27) and not se.is_node(D("2027-01-09"), h27)
+    doc = {"stat": "ok", "data": [["中華民國開國紀念日", "2027-01-01", "五", "放假"], ["國曆新年開始交易日", "2027-01-04", "一", ""],
+                                  ["市場無交易，僅辦理結算交割作業", "2027-02-03", "三", ""], ["春節", "2027-02-05", "五", ""],
+                                  ["春節", "2027-02-08", "一", ""], ["和平紀念日", "2027-03-01", "一", ""], ["兒童節", "2027-04-05", "一", ""],
+                                  ["國慶日補假", "2027-10-11", "一", ""]]}
+    assert se.parse_holidays(doc, 2027) == ["2027-01-01", "2027-02-05", "2027-02-08", "2027-03-01", "2027-04-05", "2027-10-11"]
+    for bad in ({"stat": "查無資料"}, {"stat": "ok", "data": [["x", "2026-01-01", "", ""]] * 6}):
+        try:
+            se.parse_holidays(bad, 2027)
+            raise AssertionError("應該報錯")
+        except ValueError:
+            pass
 
 
 def rows(p):
@@ -41,28 +75,30 @@ def rows(p):
 
 
 def main():
+    test_nodes()
     with tempfile.TemporaryDirectory() as t:
         tmp = Path(t)
         out = tmp / "snap"
         est = out / "estimates"
-        # 節點日當天：只寫每日備份，不定格
-        _, err = run(tmp, out, "2027-01-10")
-        assert not err and (out / "daily" / "2027-01-10.csv").exists() and not est.exists()
-        r = rows(out / "daily" / "2027-01-10.csv")[0]
+        # 1/10 週六不是節點；節點 1/11 當天只寫每日備份，不定格
+        run(tmp, out, "2027-01-10")
+        _, err = run(tmp, out, "2027-01-11")
+        assert not err and (out / "daily" / "2027-01-11.csv").exists() and not est.exists()
+        r = rows(out / "daily" / "2027-01-11.csv")[0]
         assert r["eps_forecast"] == "3" and r["est_parent_net_income"] == "3000" and r["begin_equity"] == "20000"
         assert r["est_roe_full_year"] == "0.15" and r["published"] == "Q1:0.7|Q2:0.8|Q3:0.75" and r["published_eps_sum"] == "2.25"
         assert r["estimated"] == "Q4:0.75(3)" and r["low_confidence"] == "0"
-        # 隔天：用 1/10 的備份定格
-        msgs, err = run(tmp, out, "2027-01-11", as_of="2027-01-11")
-        assert not err and (est / "2027-01-10.csv").exists(), msgs
-        assert rows(est / "2027-01-10.csv")[0]["snapshot_date"] == "2027-01-10"
+        # 隔天：用 1/11 的備份定格，1/10 不定格
+        msgs, err = run(tmp, out, "2027-01-12", as_of="2027-01-12")
+        assert not err and (est / "2027-01-11.csv").exists() and not (est / "2027-01-10.csv").exists(), msgs
+        assert rows(est / "2027-01-11.csv")[0]["snapshot_date"] == "2027-01-11"
         idx = rows(est / "index.csv")
-        assert len(idx) == 1 and idx[0]["source_date"] == "2027-01-10" and idx[0]["stocks"] == "1600"
+        assert len(idx) == 1 and idx[0]["source_date"] == "2027-01-11" and idx[0]["stocks"] == "1600"
         # 定格後永不覆蓋
-        frozen = (est / "2027-01-10.csv").read_bytes()
-        (out / "daily" / "2027-01-10.csv").write_text("x", encoding="utf-8")
-        run(tmp, out, "2027-01-12")
-        assert (est / "2027-01-10.csv").read_bytes() == frozen and len(rows(est / "index.csv")) == 1
+        frozen = (est / "2027-01-11.csv").read_bytes()
+        (out / "daily" / "2027-01-11.csv").write_text("x", encoding="utf-8")
+        run(tmp, out, "2027-01-13")
+        assert (est / "2027-01-11.csv").read_bytes() == frozen and len(rows(est / "index.csv")) == 1
         # 7 天前的每日備份會刪掉，保留 7 份
         for k in range(10, 20):
             run(tmp, out, f"2027-01-{k}")
@@ -82,11 +118,11 @@ def main():
         tmp = Path(t)
         out = tmp / "snap"
         # 節點前後都沒有備份：報錯、不亂補
-        _, err = run(tmp, out, "2027-04-12")
-        assert err and not (out / "estimates" / "2027-04-10.csv").exists()
+        _, err = run(tmp, out, "2027-04-14")
+        assert err and not (out / "estimates" / "2027-04-12.csv").exists()
         # 手動補救
-        print(se.promote(out, date(2027, 4, 12), date(2027, 4, 10), NOW))
-        assert (out / "estimates" / "2027-04-10.csv").exists()
+        print(se.promote(out, date(2027, 4, 14), date(2027, 4, 12), NOW))
+        assert (out / "estimates" / "2027-04-12.csv").exists()
         # 資料太舊：照存但報錯
         _, err = run(tmp, out, "2027-04-20", as_of="2027-04-01")
         assert err and (out / "daily" / "2027-04-20.csv").exists()
