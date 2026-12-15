@@ -61,7 +61,8 @@ def official_quarter_eps(path):
         return {}
     values = {}
     for row in read_csv(file):
-        if row.get("status") == "ok" and number(row.get("eps")) is not None:
+        # 只用當年度財報本身的數字；隔年財報的「去年同季」欄可能經追溯重編，不是原始口徑
+        if row.get("status") == "ok" and row.get("year") == row.get("query_year") and number(row.get("eps")) is not None:
             values[(row["code"], f"{row['year']}Q{row['quarter']}")] = number(row["eps"])
     return values
 

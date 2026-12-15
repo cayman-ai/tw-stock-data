@@ -54,6 +54,7 @@ def main():
         write_csv(parts.parent / "eps_q" / "eps_q.csv", [
             {"code": "1001", "year": "2026", "quarter": "3", "query_year": "2026", "query_quarter": "3", "eps": "7.5", "status": "ok"},
             {"code": "1001", "year": "2026", "quarter": "4", "query_year": "2026", "query_quarter": "3", "eps": "9", "status": "ok"},
+            {"code": "1002", "year": "2026", "quarter": "3", "query_year": "2027", "query_quarter": "3", "eps": "5", "status": "ok"},   # 隔年重編數不用
             {"code": "1002", "year": "2026", "quarter": "3", "query_year": "2026", "query_quarter": "3", "eps": "", "status": "查無資料"},
         ])
         cache = {}
