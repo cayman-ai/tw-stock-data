@@ -3,6 +3,9 @@ on:
   schedule:
     - cron: "37 */6 * * *"      # 每 6 小時接著抓一批；全部抓完後每次只會快速檢查、沒有要抓的就結束
   workflow_dispatch:
+    inputs:
+      codes: { description: '只抓指定代號（逗號分隔，空白＝全部）', required: false, default: '' }
+      minutes: { description: '最多跑幾分鐘', required: false, default: '290' }
 permissions:
   contents: write
 concurrency:
@@ -19,9 +22,12 @@ jobs:
       - run: pip install -q requests pandas lxml
       - name: 抓官方單季 EPS（最多 290 分鐘，存檔後結束）
         shell: bash
+        env:
+          CODES: ${{ github.event.inputs.codes }}
+          MINUTES: ${{ github.event.inputs.minutes }}
         run: |
           set -o pipefail
-          python scripts/fetch_quarter_eps.py --minutes 290 2>&1 | tee eps-q-log.txt
+          python scripts/fetch_quarter_eps.py --minutes "${MINUTES:-290}" --codes "${CODES:-}" 2>&1 | tee eps-q-log.txt
       - name: 資料存回 main
         if: success()
         shell: bash
