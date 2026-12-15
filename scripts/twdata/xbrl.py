@@ -98,3 +98,46 @@ def balance_query(code: str, year: int, quarter: int) -> dict[tuple[int, int], d
     html = fetch(BS_URL, dict(encodeURIComponent=1, step=1, firstin=1, off=1, queryName="co_id", inpuType="co_id",
                               TYPEK="all", isnew="false", co_id=code, year=str(year - 1911), season=f"{quarter:02d}"))
     return parse_balance(html, year, quarter)
+
+
+# ---------- 綜合損益表（逐家）：官方單季基本每股盈餘 ----------
+IS_URL = "https://mopsov.twse.com.tw/mops/web/ajax_t164sb04"
+EPS_LABEL = re.compile(r"^基本每股盈餘(合計|總計)?(\(元\)|（元）)?$")
+
+
+def parse_quarter_eps(html: str, year: int, quarter: int) -> dict[tuple[int, int], float | None] | str:
+    """解析簡明綜合損益表的單季基本每股盈餘（元）。
+    表頭會有「115年第3季」「114年第3季」兩個單季欄，與兩個「年初至季末」累計欄；欄位順序各季不同，依表頭文字對應。
+    每個欄都是「金額＋百分比」兩格。回傳 {(年, 季): EPS}；第 4 季沒有單季欄，不查。"""
+    from lxml import html as lh
+    if "查無" in html or "不存在" in html:
+        return "查無資料"
+    try:
+        doc = lh.fromstring(html)
+    except Exception:  # noqa: BLE001
+        return "頁面格式不符"
+    rows = [_cells(tr) for tr in doc.iter("tr")]
+    head = next((r for r in rows if r and r[0] == "會計項目"), None)
+    if not head:
+        return "沒有單一損益表"      # 例如金控會先列子公司選單
+    cols = {}
+    for i, label in enumerate(head[1:]):
+        m = re.fullmatch(r"(\d{2,3})年第(\d)季", label)
+        if m:
+            cols[(int(m[1]) + 1911, int(m[2]))] = 1 + 2 * i
+    if (year, quarter) not in cols:
+        return "頁面格式不符"      # 期別對不上（例如非曆年制）就不硬套
+    n = len(head) - 1
+    for r in rows:
+        if len(r) == 1 + 2 * n and EPS_LABEL.match(r[0]):
+            vals = {k: num(r[i]) for k, i in cols.items()}
+            if all(v is None for v in vals.values()):
+                continue      # 「基本每股盈餘」標題列
+            return vals
+    return "頁面沒有基本每股盈餘"
+
+
+def quarter_eps_query(code: str, year: int, quarter: int) -> dict[tuple[int, int], float | None] | str:
+    html = fetch(IS_URL, dict(encodeURIComponent=1, step=1, firstin=1, off=1, queryName="co_id", inpuType="co_id",
+                              TYPEK="all", isnew="false", co_id=code, year=str(year - 1911), season=f"{quarter:02d}"))
+    return parse_quarter_eps(html, year, quarter)

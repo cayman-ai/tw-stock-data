@@ -54,20 +54,41 @@ def cumulative_eps(path, period, current_market):
     return {row.code: number(row.eps) for row in reports.itertuples(index=False) if pd.notna(row.eps)}
 
 
+def official_quarter_eps(path):
+    """公開資訊觀測站綜合損益表的官方單季 EPS（scripts/fetch_quarter_eps.py 逐家抓，只有第 1～3 季）。"""
+    file = path.parent / "eps_q" / "eps_q.csv"
+    if not file.is_file():
+        return {}
+    values = {}
+    for row in read_csv(file):
+        if row.get("status") == "ok" and number(row.get("eps")) is not None:
+            values[(row["code"], f"{row['year']}Q{row['quarter']}")] = number(row["eps"])
+    return values
+
+
 def quarter_eps(path, period, current_market, cache):
-    """實際 EPS 採公開資訊觀測站累計財報，Q2～Q4 以本期減前一期。"""
+    """實際單季 EPS：第 1～3 季優先用官方單季數字；沒抓到的公司與第 4 季，以累計財報本期減前一期（Q1 直接取累計）。"""
     year, quarter = period.split("Q")
     previous = f"{year}Q{int(quarter) - 1}" if quarter != "1" else None
     for key in (period, previous) if previous else (period,):
         if key not in cache:
             cache[key] = cumulative_eps(path, key, current_market)
+    if "_official" not in cache:
+        cache["_official"] = official_quarter_eps(path)
 
     actual = cache[period]
     if previous is None:
-        return actual
-    prior_eps = cache[previous]
-    return {code: value - prior_eps[code] for code, value in actual.items()
-            if value is not None and prior_eps.get(code) is not None}
+        derived = dict(actual)
+    else:
+        prior_eps = cache[previous]
+        derived = {code: value - prior_eps[code] for code, value in actual.items()
+                   if value is not None and prior_eps.get(code) is not None}
+    if quarter != "4":
+        for code in actual:
+            official = cache["_official"].get((code, period))
+            if official is not None:
+                derived[code] = official
+    return derived
 
 
 def annual_values(path, year):
