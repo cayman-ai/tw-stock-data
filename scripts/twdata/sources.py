@@ -1,6 +1,8 @@
 """各官方資料來源的抓取與解析。每個 parse_* 回傳 list[dict]，不做任何估算。"""
 from __future__ import annotations
 
+import csv
+import io
 import json
 import re
 
@@ -167,28 +169,72 @@ def dividends(market: str, query_year: int) -> list[dict]:
 
 
 # ---------- 最新股價與本益比 ----------
+# 證交所一律用官網：OpenAPI 的同名資料集隔天清晨才換日，會讓上市股價慢一個交易日。
+TWSE_PRICE_URL = "https://www.twse.com.tw/exchangeReport/STOCK_DAY_ALL?response=csv"
+TWSE_PE_URL = "https://www.twse.com.tw/rwd/zh/afterTrading/BWIBBU_d?date={d}&selectType=ALL&response=json"
+TPEX_PRICE_URL = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_quotes"
+TPEX_PE_URL = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_peratio_analysis"
+
+
+def iso_date(v) -> str:
+    """1151231、20261231 → 2026-12-31；其他格式報錯。"""
+    s = str(v).strip()
+    if s.isdigit() and len(s) == 7:
+        s = f"{int(s[:3]) + 1911}{s[3:]}"
+    if not (s.isdigit() and len(s) == 8):
+        raise ValueError(f"看不懂的官方日期：{v!r}")
+    return f"{s[:4]}-{s[4:6]}-{s[6:]}"
+
+
+def single_date(label: str, values) -> str:
+    """同一份官方資料只能有一個日期，回傳該日期。"""
+    days = sorted({iso_date(v) for v in values})
+    if len(days) != 1:
+        raise ValueError(f"{label}：應該只有一個資料日期，實際為 {days or '沒有資料'}")
+    return days[0]
+
+
+def parse_twse_prices(text: str) -> list[dict]:
+    """證交所官網 STOCK_DAY_ALL（CSV）→ 普通股代號、日期、收盤價。"""
+    rows = list(csv.reader(io.StringIO(text.lstrip("\ufeff"))))
+    head = next((i for i, r in enumerate(rows) if {"日期", "證券代號", "收盤價"} <= {c.strip() for c in r}), None)
+    if head is None:
+        raise ValueError("證交所股價：找不到「日期、證券代號、收盤價」表頭，可能官網改版")
+    cols = [c.strip() for c in rows[head]]
+    di, ci, pi = (cols.index(c) for c in ("日期", "證券代號", "收盤價"))
+    return [dict(code=r[ci].strip(), date=r[di], close=num(r[pi])) for r in rows[head + 1:]
+            if len(r) == len(cols) and is_common_code(r[ci])]
+
+
 def prices() -> list[dict]:
+    """上市＋上櫃最新收盤價與本益比。四份資料的日期必須相同，否則報錯、不寫檔。"""
     out = {}
-    px = json.loads(fetch("https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL"))
-    pe = json.loads(fetch("https://www.twse.com.tw/exchangeReport/BWIBBU_ALL?response=json"))
+    px = parse_twse_prices(fetch(TWSE_PRICE_URL))
+    day = single_date("證交所股價", (r["date"] for r in px))
     for r in px:
-        if is_common_code(r["Code"]):
-            out[r["Code"]] = dict(code=r["Code"], date=r["Date"], close=num(r["ClosingPrice"]), pe=None, pb=None, dividend_yield=None)
-    for code, _name, p, y, b in pe.get("data", []):
-        if code in out:
-            out[code].update(pe=num(p), dividend_yield=num(y), pb=num(b))
-    px2 = json.loads(fetch("https://www.tpex.org.tw/openapi/v1/tpex_mainboard_quotes"))
-    pe2 = json.loads(fetch("https://www.tpex.org.tw/openapi/v1/tpex_mainboard_peratio_analysis"))
+        out[r["code"]] = dict(code=r["code"], date=day, close=r["close"], pe=None, pb=None, dividend_yield=None)
+    px2 = [r for r in json.loads(fetch(TPEX_PRICE_URL)) if is_common_code(r["SecuritiesCompanyCode"])]
+    day2 = single_date("櫃買中心股價", (r["Date"] for r in px2))
+    if day != day2:
+        raise ValueError(f"上市股價是 {day}、上櫃股價是 {day2}，日期不同，不更新")
     for r in px2:
         c = r["SecuritiesCompanyCode"]
-        if is_common_code(c):
-            out[c] = dict(code=c, date=r["Date"], close=num(r["Close"]), pe=None, pb=None, dividend_yield=None)
+        out[c] = dict(code=c, date=day, close=num(r["Close"]), pe=None, pb=None, dividend_yield=None)
+
+    pe = json.loads(fetch(TWSE_PE_URL.format(d=day.replace("-", ""))))
+    if pe.get("stat") != "OK" or not pe.get("data"):
+        raise ValueError(f"證交所本益比：{day} 沒有資料（stat={pe.get('stat')}）")
+    if (pe_day := single_date("證交所本益比", [pe.get("date")])) != day:
+        raise ValueError(f"證交所本益比是 {pe_day}、股價是 {day}，日期不同，不更新")
+    ci, p, y, b = (pe["fields"].index(c) for c in ("證券代號", "本益比", "殖利率(%)", "股價淨值比"))
+    for r in pe["data"]:
+        if r[ci] in out:
+            out[r[ci]].update(pe=num(r[p]), dividend_yield=num(r[y]), pb=num(r[b]))
+    pe2 = json.loads(fetch(TPEX_PE_URL))
+    if (pe_day := single_date("櫃買中心本益比", (r["Date"] for r in pe2))) != day:
+        raise ValueError(f"櫃買中心本益比是 {pe_day}、股價是 {day}，日期不同，不更新")
     for r in pe2:
         c = r["SecuritiesCompanyCode"]
         if c in out:
             out[c].update(pe=num(r["PriceEarningRatio"]), dividend_yield=num(r["YieldRatio"]), pb=num(r["PriceBookRatio"]))
-    for v in out.values():   # 民國日期 → 西元
-        d = str(v["date"])
-        if len(d) == 7:
-            v["date"] = f"{int(d[:3]) + 1911}-{d[3:5]}-{d[5:]}"
     return list(out.values())

@@ -15,7 +15,7 @@
    - 季報：公開資訊觀測站「綜合損益表／資產負債表」彙總報表（依產業格式分表，一季數張）。
    - 現金流量（營業現金流、資本支出）：若彙總表沒有，才逐家抓 XBRL（參考 `legacy/scripts/ingest_xbrl.py`）。
    - 股利：證交所／櫃買中心 OpenAPI（見 `legacy/src/official-sources.mjs`）與公開資訊觀測站股利分派彙總。
-   - 股價、本益比、股價淨值比、殖利率：證交所 BWIBBU_ALL／STOCK_DAY_ALL、櫃買中心對應 OpenAPI。
+   - 股價、本益比、股價淨值比、殖利率：證交所官網 STOCK_DAY_ALL／BWIBBU_d（不用 OpenAPI，它隔天清晨才換日）、櫃買中心對應 OpenAPI。四份資料的日期必須相同，否則報錯、不更新。
 2. 逐家抓取只用在彙總表缺的欄位。
 3. 實際網址與欄位以實測為準；`legacy/` 是舊專案 CT-EPS-Analytics 的程式，已驗證可用的抓法請沿用。
 
